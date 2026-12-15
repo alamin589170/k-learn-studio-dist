@@ -1,15 +1,27 @@
 name: Migrate public data
+
 on:
   workflow_dispatch:
   push:
-    paths: ['.github/workflows/migrate-data.yml']
+    branches: [main]
+    paths: ['migrate-data.yml']
+
 permissions:
   contents: write
+  actions: write
+
+concurrency:
+  group: migrate-data
+  cancel-in-progress: false
+
 jobs:
   migrate:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Copy public data from source repo
         run: |
           git clone --depth 1 https://github.com/alamin589170/k-learn-studio.git /tmp/src
@@ -47,6 +59,7 @@ jobs:
             git push && break
             git pull --rebase origin main || git rebase --abort
           done
+
       - name: Copy releases from source repo
         env:
           GH_TOKEN: ${{ github.token }}
@@ -60,11 +73,22 @@ jobs:
             mkdir -p "/tmp/rel-$tag"
             for a in $assets; do
               curl -fL -o "/tmp/rel-$tag/$a" \
-                "https://github.com/alamin589170/k-learn-studio/releases/download/$tag/$a" || echo "WARN missing $tag/$a"
+                "https://github.com/alamin589170/k-learn-studio/releases/download/$tag/$a"
             done
-            if ls "/tmp/rel-$tag"/* >/dev/null 2>&1; then
-              gh release view "$tag" >/dev/null 2>&1 || \
-                gh release create "$tag" --title "$tag" --notes "Migrated public download"
-              gh release upload "$tag" "/tmp/rel-$tag"/* --clobber
-            fi
+            # release না থাকলে তৈরি, থাকলে asset overwrite (--clobber)
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" \
+              --title "$tag" --notes "Public release assets" 2>/dev/null || true
+            gh release upload "$tag" /tmp/rel-$tag/* --repo "$GITHUB_REPOSITORY" --clobber
           done
+
+      - name: Disable source workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # এই repo-তে source থেকে আসা অন্য workflow চালু থাকলে বন্ধ করা
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows" \
+            --jq '.workflows[] | select(.path != ".github/workflows/migrate-data.yml") | .id' \
+          | while read -r id; do
+              gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/$id/disable" || true
+            done
+          echo "done"
